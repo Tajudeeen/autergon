@@ -36,3 +36,9 @@ python prepare.py practice ../starfield-buildathon-2026 roster.json ../practice-
 ```
 
 The command does not send messages or trigger a run. The Director uses [record.py](record.py) to preserve the evidence behind each decision. The [tests](tests/) use disposable local Git repositories and synthetic records. They cannot establish real collaboration or contest eligibility.
+
+## What the checks prove
+
+Before accepting a stage, the recorder validates the isolated report from the trusted organizer checkout against the candidate revision and preserves a separate independent review log. To include the organizer compatibility test, set `AUTERGON_KICKOFF` to the absolute path of that checkout before running the tests. This test uses synthetic report metadata.
+
+The [blind review exercise](REHEARSAL.md) compares two reviewers against identical practice inputs. It is separate from the planned live toy build. No agent performance measurements have been collected.
