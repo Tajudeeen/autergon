@@ -22,3 +22,13 @@ python prepare.py mandates roster.json ../practice-mandates
 ```
 
 Load only each rendered file into its corresponding seat. Keep the human plan, research and practice memory outside the run. The templates alone are incomplete. The optional three-seat mode delegates diagnosis to the Director if Recovery Engineer proves unreliable in practice. Never change a running team's roster.
+
+## Rehearse before dispatch
+
+[Follow the factory guide](FACTORY.md) for environment setup, the practice room, record format and release checks. With a completed private roster, this creates an isolated practice workspace with the first official toy assignment. The example permits zero paid spend.
+
+```sh
+python prepare.py practice ../starfield-buildathon-2026 roster.json ../practice-01 --seconds 900
+```
+
+The command does not send messages or trigger a run. The Director uses [record.py](record.py) to preserve the evidence behind each decision. The [tests](tests/) use disposable local Git repositories and synthetic records. They cannot establish real collaboration or contest eligibility.

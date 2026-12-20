@@ -35,7 +35,8 @@ def render(roster):
         header.append("Provider: " + seat["provider"])
         body = (ROOT / f"templates/{role}.md").read_text()
         mandates[role + ".md"] = "\n".join(header) + "\n\n" + body + "\n" + shared
-    return mandates
+    team = "Team contacts\n" + "\n".join(f"{role} = {seat['handle']}" for role, seat in roster.items())
+    return {name: body + "\n" + team + "\n" for name, body in mandates.items()}
 
 
 def write_mandates(roster, out):
@@ -81,6 +82,40 @@ def preflight(kickoff):
         (kickoff / "challenges/toy/test").rglob("*.py"))
 
 
+def practice(kickoff, roster_path, out, seconds, cap):
+    """Prepare a single unscored dispatch without starting or messaging a seat."""
+    require_paths = (ROOT, kickoff)
+    if any(out.resolve().is_relative_to(p) for p in require_paths):
+        raise ValueError("Use a new practice directory outside the factory and kickoff")
+    if seconds <= 0 or cap < 0:
+        raise ValueError("Set positive seconds and a nonnegative spending limit")
+    roster = json.loads(roster_path.read_text())
+    render(roster)
+    spec = (kickoff / "challenges/toy/spec/stage-1.md").read_text()
+    if not spec.strip():
+        raise ValueError("Missing practice specification")
+    out.mkdir(mode=0o700)
+    repo = out / "toy-result"
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    write_mandates(roster, out / "mandates")
+    (out / "roster.json").write_text(json.dumps(roster, indent=2))
+    (out / "dispatch.txt").write_text(f"""Unscored practice. Coordinate the configured team in this room.
+Build only the first toy stage from the complete specification below.
+Kickoff checkout: {kickoff}
+Shared result repository: {repo}
+Output: {repo / 'stage-1'}
+Private record utility: {ROOT / 'record.py'}
+Roster: {out / 'roster.json'}
+Private record destination: {out / 'run'}
+Team limits: {seconds} seconds, {cap} micro-USD. Zero spend permits only free work.
+Account for setup time and spend before initializing the record.
+Use direct complete handoffs. Derive independent checks and run the official
+toy stage 1 harness in isolated mode. Keep raw reports outside the result repository.
+Report the exact revision, results, exceptions, time and usage in the room.
+
+{spec}""")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -88,6 +123,11 @@ def main():
     build = sub.add_parser("mandates")
     build.add_argument("roster", type=Path)
     build.add_argument("out", type=Path)
+    toy = sub.add_parser("practice")
+    for key in ("kickoff", "roster", "out"):
+        toy.add_argument(key, type=Path)
+    toy.add_argument("--seconds", type=int, required=True)
+    toy.add_argument("--cap-microusd", type=int, default=0)
     args = parser.parse_args()
     if args.command == "check":
         checks = list(preflight(args.kickoff.resolve()))
@@ -96,8 +136,13 @@ def main():
         print("MANUAL  Verify BAND identities, model access, reciprocal replies and toy review.")
         return int(not all(ok for _, ok in checks))
     try:
+        if args.command == "practice":
+            practice(args.kickoff.resolve(), args.roster, args.out.resolve(),
+                     args.seconds, args.cap_microusd)
+            print("Prepared private practice inputs. No room or model was started.")
+            return 0
         write_mandates(json.loads(args.roster.read_text()), args.out)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print("Prepared generic mandates. Confirm each against its actual BAND seat.")
     return 0
