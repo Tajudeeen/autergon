@@ -69,6 +69,7 @@ def initialize(root, repo, task, plan, roster, seconds, cap, previous=None, *, t
     require(not root.resolve().is_relative_to(repo), "Keep run records outside the result repo")
     require(task.strip() and seconds > 0 and cap >= 0, "Supply task, time limit and spend cap")
     locks = {}
+    prior_revision = None
     stage = 1
     if previous:
         prior = read(previous)
@@ -78,11 +79,12 @@ def initialize(root, repo, task, plan, roster, seconds, cap, previous=None, *, t
         stage = prior["stage"] + 1
         require(stage <= 4, "No further stages")
         locks = prior["locks"]
-        verify_tree(repo, prior["revision"], locks)
+        prior_revision = prior["revision"]
+        verify_tree(repo, prior_revision, locks)
     require(not (repo / f"stage-{stage}").exists(), "Start before creating this stage")
     now = int(time.time())
     state = dict(repo=str(repo), stage=stage, track=track, locks=locks, seats=seats,
-                 roster_hash=digest(dump(roster).encode()),
+                 prior_revision=prior_revision, roster_hash=digest(dump(roster).encode()),
                  started=now, deadline=now + seconds, cap=cap, spent=0, phase="building",
                  revision=None, attempts=0, history=[], task_hash=digest(task.encode()),
                  plan_hash=digest(dump(plan).encode()))
@@ -104,14 +106,21 @@ def verify_tree(repo, rev, locks):
 def stage_tree(state, rev):
     repo = state["repo"]
     verify_tree(repo, rev, state["locks"])
+    prior = state["prior_revision"]
+    if prior:
+        # A revert can restore the tree while still violating the stage freeze.
+        git(repo, "merge-base", "--is-ancestor", prior, rev)
+        changed = git(repo, "rev-list", "--full-history", "--max-count=1",
+                      f"{prior}..{rev}", "--", *state["locks"])
+        require(not changed, "Frozen stage history contains later edits")
     name = f"stage-{state['stage']}"
     stages = {p for p in git(repo, "ls-tree", "--name-only", rev).splitlines()
               if p.startswith("stage-")}
     require(stages == set(state["locks"]) | {name}, "Unexpected stage folders")
-    files = git(repo, "ls-tree", "-r", rev, "--", name).splitlines()
+    files = git(repo, "ls-tree", "-r", rev).splitlines()
     require(all(line.startswith(("100644 ", "100755 ")) for line in files),
             "No symlinks or nested repositories")
-    names = {line.split("\t")[-1] for line in files}
+    names = {path for line in files if (path := line.split("\t")[-1]).startswith(name + "/")}
     require({f"{name}/Dockerfile", f"{name}/RUN.md"} < names, "Incomplete stage")
     return name, git(repo, "rev-parse", f"{rev}:{name}")
 
@@ -146,7 +155,8 @@ def views(root, state):
         atomic(root / (name + ".jsonl"), lines)
     if state["phase"] in ("accepted", "partial", "failed"):
         last = state["history"][-1]
-        result = {k: state[k] for k in ("phase", "track", "stage", "revision", "attempts", "spent", "locks")}
+        result = {k: state[k] for k in ("phase", "track", "stage", "revision", "prior_revision",
+                                                 "attempts", "spent", "locks")}
         result.update(elapsed_seconds=last["timestamp"] - state["started"],
                       report=last, evidence=[r["artifact"] for r in state["history"]])
         atomic(root / "RESULT.json", dump(result))

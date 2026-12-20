@@ -262,3 +262,51 @@ class Run(unittest.TestCase):
         state = record(self.root, self.review, b"fixture review", report=json.dumps(data).encode(),
                        kickoff=kickoff)
         self.assertEqual(state["phase"], "accepted")
+
+    def test_reverted_change_to_frozen_stage_is_still_a_change(self):
+        self.send(self.candidate)
+        self.send(self.review)
+        next_root = self.root.parent / "next"
+        initialize(next_root, self.repo, "next", self.plan, self.roster, 60, 100, self.root,
+                   track="toy")
+        self.commit(2)
+        self.commit(content="changed after the next task arrived")
+        restored = self.commit(content="fixture")
+        with self.assertRaisesRegex(ValueError, "Frozen stage history"):
+            record(next_root, dict(self.candidate, revision=restored), b"fixture")
+
+    def test_non_stage_symlink_is_rejected(self):
+        (self.repo / "outside-link").symlink_to("stage-1/fixture.txt")
+        new = self.commit(content="updated")
+        with self.assertRaisesRegex(ValueError, "symlinks"):
+            self.send(dict(self.candidate, revision=new))
+
+    def test_other_files_cannot_substitute_for_source(self):
+        (self.repo / "stage-1/fixture.txt").unlink()
+        (self.repo / "README.md").write_text("fixture")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "missing source")
+        with self.assertRaisesRegex(ValueError, "Incomplete stage"):
+            self.send(dict(self.candidate, revision=git(self.repo, "rev-parse", "HEAD")))
+
+    def test_second_stage_with_cumulative_verification(self):
+        self.send(self.candidate)
+        self.send(self.review)
+        next_root = self.root.parent / "next"
+        initialize(next_root, self.repo, "next", self.plan, self.roster, 60, 100, self.root,
+                   track="toy")
+        new = self.commit(stage=2)
+        record(next_root, dict(self.candidate, revision=new), b"fixture")
+        data = self.report()
+        data.update(revision=new, implementation_stage="2", claimed_stage="2", highest_contiguous=2)
+        data.pop("probe")
+        data["stages"]["2"] = "pass"
+        verdict = dict(self.review, revision=new)
+        with patch("reports.official", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Every applicable suite"):
+                record(next_root, verdict, b"review", report=json.dumps(data).encode())
+            data["checks"]["2"] = data["checks"]["1"]
+            state = record(next_root, verdict, b"review", report=json.dumps(data).encode())
+        self.assertEqual(state["prior_revision"], self.rev)
+        self.assertEqual(list(state["locks"]), ["stage-1", "stage-2"])
+        self.assertEqual(state["history"][-1]["harness"]["total"], 4)
