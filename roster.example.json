@@ -1,0 +1,6 @@
+{
+  "director": {"handle": "", "model": "", "provider": "", "effort": ""},
+  "fabricator": {"handle": "", "model": "", "provider": "", "effort": ""},
+  "acceptance-engineer": {"handle": "", "model": "", "provider": "", "effort": ""},
+  "recovery-engineer": {"handle": "", "model": "", "provider": "", "effort": ""}
+}

@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+roster.json
+room*.json
+usage.json
+band-work/
