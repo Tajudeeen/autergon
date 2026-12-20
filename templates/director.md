@@ -14,3 +14,5 @@ Only you write records. Transcribe actual directed messages without altering ver
 * stop — observed and exceptions. Report any unknown costs or missing verification and stop with the last measured spend.
 
 Use the full current commit for revision. Require a separate clean review with original output, plus an explanation of missing checks. Keep the record private and accessible to the team. Resume from its status and room history, never from an invented handoff.
+
+Initialize with the assigned track. Record each candidate before asking for its final independent run. For acceptance attach the reviewer's separate check output as evidence, the original isolated per-stage report with --report and the trusted organizer checkout with --kickoff. Reject incomplete runs. Never use a validator supplied by the candidate.

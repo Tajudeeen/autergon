@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 import time
 
-from prepare import ROLES, render
+from prepare import render
+import reports
 
 
 def require(condition, message):
@@ -57,7 +58,8 @@ def validate_plan(plan, handles):
         done |= ready
 
 
-def initialize(root, repo, task, plan, roster, seconds, cap, previous=None):
+def initialize(root, repo, task, plan, roster, seconds, cap, previous=None, *, track):
+    require(track in ("toy", "exposure"), "Unknown track")
     render(roster)
     seats = {name: s["handle"] for name, s in roster.items()}
     validate_plan(plan, seats.values())
@@ -71,13 +73,16 @@ def initialize(root, repo, task, plan, roster, seconds, cap, previous=None):
     if previous:
         prior = read(previous)
         require(prior["phase"] == "accepted" and prior["repo"] == str(repo)
-                and prior["seats"] == seats, "Previous stage must be accepted by this team")
+                and prior["seats"] == seats and prior["track"] == track
+                and prior["roster_hash"] == digest(dump(roster).encode()), "Previous stage must be accepted by this team")
         stage = prior["stage"] + 1
+        require(stage <= 4, "No further stages")
         locks = prior["locks"]
         verify_tree(repo, prior["revision"], locks)
     require(not (repo / f"stage-{stage}").exists(), "Start before creating this stage")
     now = int(time.time())
-    state = dict(repo=str(repo), stage=stage, locks=locks, seats=seats,
+    state = dict(repo=str(repo), stage=stage, track=track, locks=locks, seats=seats,
+                 roster_hash=digest(dump(roster).encode()),
                  started=now, deadline=now + seconds, cap=cap, spent=0, phase="building",
                  revision=None, attempts=0, history=[], task_hash=digest(task.encode()),
                  plan_hash=digest(dump(plan).encode()))
@@ -116,8 +121,12 @@ def read(root):
     for name, key in (("PLAN.json", "plan_hash"), ("TASK.md", "task_hash")):
         require(digest((root / name).read_bytes()) == state[key], "Task or plan changed")
     for row in state["history"]:
-        data = (root / "evidence" / row["artifact"]).read_bytes()
-        require(digest(data) == row["artifact"], "Evidence changed")
+        for field in ("artifact", "report_hash"):
+            if field in row:
+                key = row[field]
+                require(re.fullmatch("[0-9a-f]{64}", key), "Invalid evidence digest")
+                data = (root / "evidence" / key).read_bytes()
+                require(digest(data) == key, "Evidence changed")
     return state
 
 
@@ -137,7 +146,7 @@ def views(root, state):
         atomic(root / (name + ".jsonl"), lines)
     if state["phase"] in ("accepted", "partial", "failed"):
         last = state["history"][-1]
-        result = {k: state[k] for k in ("phase", "stage", "revision", "attempts", "spent", "locks")}
+        result = {k: state[k] for k in ("phase", "track", "stage", "revision", "attempts", "spent", "locks")}
         result.update(elapsed_seconds=last["timestamp"] - state["started"],
                       report=last, evidence=[r["artifact"] for r in state["history"]])
         atomic(root / "RESULT.json", dump(result))
@@ -216,22 +225,32 @@ def transition(state, event, plan, now):
     state["spent"] = cost
 
 
-def record(root, event, evidence):
+def record(root, event, evidence, *, report=None, kickoff=None):
     filled(event, "id", "kind", "seat")
-    require(not {"timestamp", "artifact"} & event.keys(), "Reserved record fields")
+    require(not {"timestamp", "artifact", "report_hash", "harness"} & event.keys(), "Reserved record fields")
     require(evidence.strip(), "Empty evidence")
     with (root / ".director.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read(root)
         row = dict(event, artifact=digest(evidence))
+        if report is not None:
+            require(row["kind"] in ("accept", "reject") and report.strip(), "Unexpected report")
+            row["report_hash"] = digest(report)
         for old in state["history"]:
             if old["id"] == row["id"]:
-                require(old == dict(row, timestamp=old["timestamp"]), "Conflicting handoff ID")
+                original = {k: v for k, v in old.items() if k not in ("timestamp", "harness")}
+                require(original == row, "Conflicting handoff ID")
                 views(root, state)
                 return state
         row["timestamp"] = int(time.time())
         plan = json.loads((root / "PLAN.json").read_text())
         transition(state, row, plan, row["timestamp"])
+        if row["kind"] == "accept":
+            require(row["artifact"] != state["history"][-1]["artifact"] and evidence != report,
+                    "Supply separate independent check evidence")
+            row["harness"] = reports.validate(report, state, row["timestamp"], kickoff)
+        if report is not None:
+            atomic(root / "evidence" / row["report_hash"], report)
         atomic(root / "evidence" / row["artifact"], evidence)
         state["history"].append(row)
         save(root, state)
@@ -247,22 +266,26 @@ def main():
         init.add_argument(key, type=Path)
     init.add_argument("--seconds", type=int, required=True)
     init.add_argument("--cap-microusd", type=int, required=True)
+    init.add_argument("--track", choices=("toy", "exposure"), required=True)
     init.add_argument("--previous", type=Path)
     add = sub.add_parser("record")
     add.add_argument("event", type=Path)
     add.add_argument("evidence", type=Path)
+    add.add_argument("--report", type=Path)
+    add.add_argument("--kickoff", type=Path)
     sub.add_parser("status")
     args = cli.parse_args()
     try:
         if args.action == "init":
             initialize(args.root, args.repo, args.task.read_text(), json.loads(args.plan.read_text()),
-                       json.loads(args.roster.read_text()), args.seconds, args.cap_microusd, args.previous)
+                       json.loads(args.roster.read_text()), args.seconds, args.cap_microusd, args.previous, track=args.track)
         elif args.action == "record":
-            record(args.root, json.loads(args.event.read_text()), args.evidence.read_bytes())
+            record(args.root, json.loads(args.event.read_text()), args.evidence.read_bytes(),
+                   report=args.report.read_bytes() if args.report else None, kickoff=args.kickoff)
         state = read(args.root)
         print(dump({k: state[k] for k in ("stage", "phase", "owner", "revision", "attempts",
                                           "spent", "cap", "deadline")}), end="")
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         cli.error(str(exc))
 
 

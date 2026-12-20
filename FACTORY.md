@@ -40,12 +40,12 @@ BAND carries the actual work. The Director alone writes the private records desc
 For example, given these environment variables for the current assignment, the Director runs
 
 ```sh
-python record.py "$RUN" init "$REPO" "$TASK" "$PLAN" "$ROSTER" --seconds "$SECONDS_LEFT" --cap-microusd "$CAP"
+python record.py "$RUN" init "$REPO" "$TASK" "$PLAN" "$ROSTER" --seconds "$SECONDS_LEFT" --cap-microusd "$CAP" --track "$TRACK"
 python record.py "$RUN" record "$EVENT" "$RAW_EVIDENCE"
 python record.py "$RUN" status
 ```
 
-For each later stage, append `--previous "$PREVIOUS_RUN"` to the initialization command before copying the prior folder forward. Use the remaining agreed allowance across all seats. A zero cap admits only zero reported spend. Include setup time and costs. Stop when either allowance is exhausted or cannot be established. For a stop, give the last measured spend and disclose any unavailable usage.
+Use `toy` for practice and `exposure` only for the real track. For each later stage, append `--previous "$PREVIOUS_RUN"` to the initialization command before copying the prior folder forward. Use the remaining agreed allowance across all seats. A zero cap admits only zero reported spend. Include setup time and costs. Stop when either allowance is exhausted or cannot be established. For a stop, give the last measured spend and disclose any unavailable usage.
 
 Each event is a separate JSON object. Supply `kind`, stable handoff `id`, sender `seat` and cumulative integer `spent` in micro-USD for this stage. Provide the actual command output, logs or room evidence separately. The Director's generated mandate includes the field contract.
 
@@ -55,6 +55,14 @@ Each event is a separate JSON object. Supply `kind`, stable handoff `id`, sender
 | accept or reject | Same details plus expected, passed, total and checks keyed by obligation ID with pass, fail or unchecked. Rejection needs requirement and action. |
 | retry, repair or replan | Rejected revision and requirement, classification, hypothesis, observed and action |
 | stop | Observed blocker and exceptions |
+
+For an acceptance, replace the ordinary record command with the following. The independent check counts belong in the verdict. The recorder extracts the organizer counts separately.
+
+```sh
+python record.py "$RUN" record "$EVENT" "$INDEPENDENT_LOG" --report "$OUT/report.json" --kickoff "$KICKOFF"
+```
+
+Use the original per-stage report from an unfiltered isolated run started **after** recording the candidate. Supply only the trusted organizer package as the kickoff path. The recorder runs its validator in a separate Python process, verifies the track, revision, timestamps and stage claim, checks cumulative counts and requires the expected next-suite probe outcome. A rejection can include a failed report with `--report`. Keep the original output directory for every attempt. No local report establishes its own authenticity. Run a fresh verification before release.
 
 The recorder checks a clean checkout and the frozen Git tree of each earlier stage. A repair requires a new descendant commit. A transient environment issue may be retried once. Repeated failures require a new explanation and replanning. Acceptance requires all obligations marked pass, a positive full pass count and exceptions set to `none`. Keep rejected candidates in history. Do not reset, squash or edit prior work.
 

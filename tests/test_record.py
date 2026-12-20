@@ -1,6 +1,10 @@
 """Only local fixtures. No BAND calls, service implementations or scored evidence."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -24,7 +28,7 @@ class Run(unittest.TestCase):
         self.plan = {"A": dict(owner="@fabricator", requirement="first", check="first check", depends=[]),
                      "B": dict(owner="@fabricator", requirement="second", check="second check", depends=["A"])}
         self.root = home / "run"
-        initialize(self.root, self.repo, "fixture", self.plan, self.roster, 60, 100)
+        initialize(self.root, self.repo, "fixture", self.plan, self.roster, 60, 100, track='toy')
         self.rev = self.commit()
         self.candidate = dict(id="C1", kind="candidate", seat="@fabricator", revision=self.rev,
                               command="dev check", observed="fixture", exceptions="none", spent=1)
@@ -47,7 +51,22 @@ class Run(unittest.TestCase):
         git(self.repo, "commit", "-qm", "fixture")
         return git(self.repo, "rev-parse", "HEAD")
 
+    def report(self):
+        now = datetime.now(timezone.utc).isoformat()
+        return dict(revision=read(self.root)["revision"], track="toy", mode="isolated",
+                    started_at=now, finished_at=now, implementation_stage="1", claimed_stage="1",
+                    highest_contiguous=1, state="completed", provenance="working-tree",
+                    pytest_args=[], overshoot=None, schema_version=2, run_id="a" * 32,
+                    stages={"1": "pass"}, probe=dict(suite="2", status="fail"),
+                    suite_digest="fixture", checks={"1": dict(passed=2, collected=2,
+                    failed=0, errors=0, skipped=0, xfailed=0, deselected=0, leaks=0, fabrications=0,
+                    files={"fixture": dict(passed=2, total=2)})})
+
     def send(self, event):
+        if event["kind"] == "accept":
+            with patch("reports.official", return_value="2"):
+                return record(self.root, event, b"independent checks",
+                              report=json.dumps(self.report()).encode())
         return record(self.root, event, b"unit test evidence")
 
     def test_accept_and_freeze(self):
@@ -59,7 +78,7 @@ class Run(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(dict(self.candidate, id="late", spent=3))
         next_root = self.root.parent / "next"
-        initialize(next_root, self.repo, "next", self.plan, self.roster, 60, 100, self.root)
+        initialize(next_root, self.repo, "next", self.plan, self.roster, 60, 100, self.root, track='toy')
         self.commit(2)
         new = self.commit(content="changed")
         with self.assertRaisesRegex(ValueError, "Frozen"):
@@ -159,7 +178,7 @@ class Run(unittest.TestCase):
         self.send(self.candidate)
         self.send(self.review)
         next_root = self.root.parent / "next"
-        initialize(next_root, self.repo, "next", self.plan, self.roster, 60, 0, self.root)
+        initialize(next_root, self.repo, "next", self.plan, self.roster, 60, 0, self.root, track='toy')
         new = self.commit(2)
         record(next_root, dict(self.candidate, revision=new, spent=0), b"fixture")
         state = record(next_root, dict(id="end", kind="stop", seat="@director", spent=0,
@@ -171,3 +190,75 @@ class Run(unittest.TestCase):
         new = self.commit(2)
         with self.assertRaisesRegex(ValueError, "Unexpected stage"):
             self.send(dict(self.candidate, revision=new))
+
+    def test_approval_needs_both_sources(self):
+        self.send(self.candidate)
+        with self.assertRaisesRegex(ValueError, "isolated"):
+            record(self.root, self.review, b"reviewed")
+        raw = json.dumps(self.report()).encode()
+        for evidence in (raw, b"unit test evidence"):
+            with self.assertRaisesRegex(ValueError, "separate independent"):
+                record(self.root, self.review, evidence, report=raw)
+        with self.assertRaisesRegex(ValueError, "kickoff"):
+            record(self.root, self.review, b"reviewed", report=raw)
+        self.assertEqual(read(self.root)["phase"], "review")
+
+    def test_report_integrity(self):
+        self.send(self.candidate)
+        raw = json.dumps(self.report()).encode()
+        with patch("reports.official", return_value="2"):
+            state = record(self.root, self.review, b"reviewed", report=raw)
+        self.assertEqual(record(self.root, self.review, b"reviewed", report=raw), state)
+        row = state["history"][-1]
+        self.assertEqual(row["harness"]["passed"], 2)
+        report = self.root / "evidence" / row["report_hash"]
+        self.assertEqual(report.read_bytes(), raw)
+        report.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Evidence changed"):
+            read(self.root)
+
+    def test_report_rejections(self):
+        self.send(self.candidate)
+        for change in (dict(revision="f"*40), dict(track="other"), dict(state="interrupted"),
+                       dict(mode="host"), dict(pytest_args=["-k", "easy"]), dict(overshoot="2"),
+                       dict(claimed_stage=None), dict(implementation_stage="2"),
+                       dict(started_at="2000-01-01T00:00:00Z"), dict(stages={"1": "fail"}),
+                       dict(probe=None), dict(probe=dict(suite="2", status="error")),
+                       dict(probe=dict(suite="2", status="pass")), dict(checks={})):
+            raw = json.dumps({**self.report(), **change}).encode()
+            with self.subTest(change=change), patch("reports.official", return_value="2"), \
+                    self.assertRaises(ValueError):
+                record(self.root, self.review, b"reviewed", report=raw)
+        for change in (dict(skipped=1), dict(failed=1), dict(passed=1), dict(errors=1),
+                       dict(collected=3, passed=3), dict(files={}), dict(leaks=1)):
+            report = self.report()
+            report["checks"]["1"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                record(self.root, self.review, b"reviewed", report=json.dumps(report).encode())
+        self.assertEqual(read(self.root)["phase"], "review")
+
+    def test_next_stage_keeps_roster_and_track(self):
+        self.send(self.candidate)
+        self.send(self.review)
+        for track in ("exposure", "toy"):
+            if track == "toy":
+                self.roster["director"]["model"] = "other-model"
+            with self.assertRaisesRegex(ValueError, "Previous stage"):
+                initialize(self.root.parent / "next", self.repo, "next", self.plan, self.roster,
+                           60, 0, self.root, track=track)
+
+    @unittest.skipUnless(os.getenv("AUTERGON_KICKOFF"), "optional trusted organizer checkout")
+    def test_organizer_validator_with_synthetic_metadata(self):
+        # This checks report compatibility, never the service or the Docker runner.
+        kickoff = Path(os.environ["AUTERGON_KICKOFF"]).resolve()
+        self.send(self.candidate)
+        data = self.report()
+        with self.assertRaisesRegex(ValueError, "conformance sources"):
+            record(self.root, self.review, b"fixture review", report=json.dumps(data).encode(),
+                   kickoff=kickoff)
+        data["suite_digest"] = subprocess.check_output(
+            [sys.executable, "-c", "from harness.provenance import suite_digest; "
+             "print(suite_digest('toy', ['1']))"], cwd=kickoff, text=True).strip()
+        state = record(self.root, self.review, b"fixture review", report=json.dumps(data).encode(),
+                       kickoff=kickoff)
+        self.assertEqual(state["phase"], "accepted")
