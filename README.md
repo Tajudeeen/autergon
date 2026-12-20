@@ -4,7 +4,11 @@ Autergon is a reusable BAND Desktop software factory by [Tajudeeen](https://gith
 
 This repository holds the factory inputs. No scored room, generated service or performance result is claimed here. Keep the [official kickoff](https://github.com/band-ai/starfield-buildathon-2026), practice checkout, run records and fresh result repository separate.
 
-## Start here
+## Setting up from scratch
+
+On Windows with Ubuntu, start with the [WSL2 setup guide](SETUP.md). The installer prepares a private workspace, checks the local runtime and leaves authentication and room creation to the account owner.
+
+## Manual setup
 
 Use Python 3.12 or newer. From this directory, with the [official environment](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#prepare) activated, run
 

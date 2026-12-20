@@ -59,12 +59,28 @@ def probe(command, cwd=None):
         return False
 
 
+def status_output(command):
+    try:
+        result = subprocess.run(command, text=True, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (result.stdout + result.stderr).casefold() if result.returncode == 0 else ""
+
+
+def band_running():
+    output = status_output(["band", "daemon", "status"])
+    return any(line.strip().startswith("daemon running") for line in output.splitlines()) and (
+        "warning: cli" not in output)
+
+
 def preflight(kickoff):
     python = sys.executable
     yield "Python 3.12+", sys.version_info >= (3, 12)
     yield "Git", probe(["git", "--version"])
     yield "OpenCode CLI", probe(["opencode", "--version"])
-    yield "Docker daemon", probe(["docker", "info"])
+    yield "BAND daemon and matching CLI", band_running()
+    yield "Docker Linux daemon", "linux" in status_output(
+        ["docker", "info", "--format", "{{.OSType}}"]).splitlines()
     yield "Playwright Chromium launch", probe([python, "-c", (
         "from playwright.sync_api import sync_playwright\n"
         "with sync_playwright() as p:\n"
@@ -116,10 +132,36 @@ Report the exact revision, results, exceptions, time and usage in the room.
 {spec}""")
 
 
+def team(kickoff, out):
+    """Collect non-secret seat metadata for the first local rehearsal."""
+    if out.exists() or out.is_symlink():
+        raise ValueError("Practice workspace already exists. No changes made.")
+    print("Enter only public seat details from BAND. Never enter keys or tokens.")
+    roster = {}
+    for role in ROLES:
+        print(role.replace("-", " ").title())
+        handle = input(f"Actual handle [@{role}] ").strip() or "@" + role
+        model = input("Exact model ID ").strip()
+        provider = input("Provider name ").strip()
+        effort = input("Reasoning effort (blank if unused) ").strip()
+        roster[role] = dict(handle=handle, model=model, provider=provider, effort=effort)
+    render(roster)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "roster.json"
+        path.write_text(json.dumps(roster))
+        practice(kickoff, path, out, 900, 0)
+    print(f"Shared working directory: {out / 'toy-result'}")
+    print(f"Link the matching instruction file to each seat in {out / 'mandates'}")
+    print(f"Practice only. Verify handles and zero-cost model access before using {out / 'dispatch.txt'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check").add_argument("kickoff", type=Path)
+    seats = sub.add_parser("team")
+    seats.add_argument("kickoff", type=Path)
+    seats.add_argument("out", type=Path)
     build = sub.add_parser("mandates")
     build.add_argument("roster", type=Path)
     build.add_argument("out", type=Path)
@@ -136,13 +178,16 @@ def main():
         print("MANUAL  Verify BAND identities, model access, reciprocal replies and toy review.")
         return int(not all(ok for _, ok in checks))
     try:
+        if args.command == "team":
+            team(args.kickoff.resolve(), args.out.absolute())
+            return 0
         if args.command == "practice":
             practice(args.kickoff.resolve(), args.roster, args.out.resolve(),
                      args.seconds, args.cap_microusd)
             print("Prepared private practice inputs. No room or model was started.")
             return 0
         write_mandates(json.loads(args.roster.read_text()), args.out)
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, EOFError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print("Prepared generic mandates. Confirm each against its actual BAND seat.")
     return 0
